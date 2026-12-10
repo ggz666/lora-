@@ -11,3 +11,6 @@
 *.jpg  binary
 *.bin  binary
 *.elf  binary
+*.mp4  binary
+*.mov  binary
+*.zip  binary

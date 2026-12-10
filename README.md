@@ -4,8 +4,8 @@
 > 一块 62 × 54 mm、可以天天别在胸前的工牌，内置 GPS/北斗 + 三轴加速度 + 温湿度 + 433 MHz LoRa，
 > 跌倒昏迷自动报警、长按 3 秒手动 SOS、求救信号由周围节点自动接力，
 > 经 4G 网关送到网页指挥舱与 AI 语音助手。
-
-![项目封面：搜救织网签](docs/images/cover.png)
+>
+> 🎬 [**观看项目演示视频**](docs/media/00-项目演示.mp4)　|　📐 [制板文件](hardware/gerber/)　|　📄 [设计文档](docs/design.md)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 ![ESP-IDF](https://img.shields.io/badge/ESP--IDF-v5.x-red)
@@ -168,7 +168,7 @@
 │   ├── design.md / design.docx  # 完整设计文档（需求/创新/实现/成本/复刻映射）
 │   ├── base-station.docx        # 基站说明
 │   ├── 4G-DTU-C100m.pdf         # Cat.1 DTU 手册
-│   └── images/cover.png         # README 封面
+│   └── media/                   # 演示视频（4 个 mp4，约 84 MB；实拍图请放 docs/images/）
 ├── LICENSE                    # GPL-3.0
 └── README.md
 ```
@@ -591,28 +591,36 @@ curl http://127.0.0.1:8000/api/health
 
 ## 图片与视频
 
-项目演示视频与实拍图托管在立创开源平台的项目主页：
-👉 <https://diy.szlcsc.com/p/ggz946929/project_qioxgaqa>
+演示视频已随仓库提供（`docs/media/`，共约 84 MB）。GitHub 的 Markdown 不支持直接内嵌本地 mp4，
+点下面的链接即可播放（或下载后本地看）：
 
-README 里的封面图在 [`docs/images/cover.png`](docs/images/cover.png)。
+| 视频 | 内容 | 大小 |
+| --- | --- | --- |
+| [00-项目演示.mp4](docs/media/00-项目演示.mp4) | 整体演示：佩戴节点 → LoRa 中继 → 基站 → 网页告警 | 9.1 MB |
+| [01-作品背景.mp4](docs/media/01-作品背景.mp4) | 立题背景与要解决的问题 | 5.3 MB |
+| [02-作品组成.mp4](docs/media/02-作品组成.mp4) | 硬件组成与各部分说明 | 46.1 MB |
+| [03-佩戴端功能展示.mp4](docs/media/03-佩戴端功能展示.mp4) | 节点端：定位、页面、SOS 触发 | 24.0 MB |
 
-**视频为什么没放进仓库**：原始演示视频单个 5–46 MB（4 个合计约 84 MB），
-直接提交会让仓库体积膨胀到不可维护。推荐做法：
+也可在立创开源平台的项目主页在线观看：<https://diy.szlcsc.com/p/ggz946929/project_qioxgaqa>
 
-1. **上传到 Bilibili / 腾讯视频**，在这里放播放链接（推荐，最省事）；
-2. 或用 **Git LFS** 单独管理 `docs/media/*.mp4`；
-3. 图片（截图、实物照、界面图）仍建议直接放 `docs/images/`，单张控制在 300 KB 以内。
+> 📌 **仓库体积说明**：视频合计约 84 MB，会让 `git clone` 变慢。如果你更在意克隆速度，
+> 可以把这些 mp4 挪到 GitHub Releases 或 Bilibili，仓库里只留链接——README 的表格换成链接即可。
 
-想补充图片时按这个命名放进来，README 会好维护得多：
+### 还缺实拍图
+
+目前仓库里**没有实物照片和界面截图**（立创页面上的图是平台默认缩略图，不是作品实拍）。
+欢迎补充到 `docs/images/`，按下面的命名放进来，README 会更好维护：
 
 ```
 docs/images/
-├── cover.png          # 封面（已有）
-├── hardware-*.jpg     # 实物/PCB 照片
-├── ui-dashboard.png   # 网页指挥舱截图
-├── ui-node-page.png   # 节点本地页面截图
-└── demo-*.gif         # 短动图（单张 < 2 MB）
+├── hardware-pcb.jpg     # PCB 实物
+├── hardware-worn.jpg    # 工牌佩戴效果
+├── ui-dashboard.png     # 网页指挥舱截图
+├── ui-node-page.png     # 节点本地页面（雷达图）
+└── demo-*.gif           # 短动图（单张 < 2 MB，适合放 README 顶部）
 ```
+
+单张图片建议控制在 300 KB 以内（超过 1 MB 的截图先压缩一下）。
 
 ## 路线图
 
