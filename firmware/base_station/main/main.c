@@ -96,7 +96,7 @@ static void read_acceleration(float *x, float *y, float *z) {
         // 如果出错，每隔一段时间打印一次错误原因，防止刷屏
         static int err_cnt = 0;
         if (err_cnt++ % 10 == 0) {
-            ESP_LOGE(TAG, "I2C 读取失败! 错误�? 0x%X (%s). 请检查接线或地址!", ret, esp_err_to_name(ret));
+            ESP_LOGE(TAG, "I2C 读取失败! 错误码: 0x%X (%s). 请检查接线或地址!", ret, esp_err_to_name(ret));
         }
         *x = *y = *z = 0;
     }
@@ -210,7 +210,7 @@ static void parse_nmea_sentence(char *line) {
                 data->lat = new_lat;
                 data->lon = new_lon;
             } else {
-                float alpha = 0.3f; // 新数据的权重�?30%
+                float alpha = 0.3f; // 新数据的权重是 30%
                 data->lat = (alpha * new_lat) + ((1.0f - alpha) * data->lat);
                 data->lon = (alpha * new_lon) + ((1.0f - alpha) * data->lon);
             }
@@ -226,14 +226,14 @@ static void gps_task(void *arg) {
     char line_buf[256];
     int line_len = 0;
     
-    // �?10 秒打印一次状态，防止用户不知道程序还在跑
+    // 每 10 秒打印一次状态，防止用户不知道程序还在跑
     int64_t last_status_print = 0;
 
     while (1) {
         int len = uart_read_bytes(GPS_UART_NUM, data, BUF_SIZE - 1, 1000 / portTICK_PERIOD_MS);
         
         if (len > 0) {
-            // 调试用：只要收到数据，每�?5 秒打印一次原始数据（�?50 个字符）看看长什么样
+            // 调试用：只要收到数据，每隔 5 秒打印一次原始数据（前 50 个字符）看看长什么样
             if ((esp_timer_get_time() / 1000) - last_status_print > 5000) {
                 char raw_preview[64] = {0};
                 strncpy(raw_preview, (char*)data, 50);
@@ -270,7 +270,7 @@ static void accel_logic_task(void *arg) {
     while (1) {
         read_acceleration(&x, &y, &z);
         
-        // 打印加速度计数据，每秒打印一�?(10 * 100ms)
+        // 打印加速度计数据，每秒打印一次 (10 * 100ms)
         print_counter++;
         if (print_counter >= 10) {
             ESP_LOGI(TAG, "\xE2\x9B\xB3 Accel Data -> X: %.3f g, Y: %.3f g, Z: %.3f g", x, y, z);
@@ -286,9 +286,9 @@ static void accel_logic_task(void *arg) {
             print_counter = 0;
         }
 
-        // 1. 计算总加速度变化�?(判断撞击)
+        // 1. 计算总加速度变化量 (判断撞击)
         float diff_total = fabs(x - last_x) + fabs(y - last_y) + fabs(z - last_z);
-        // 2. 计算当前绝对合加速度 (判断失重：正常静止是 1g，失重接�?0g)
+        // 2. 计算当前绝对合加速度 (判断失重：正常静止是 1g，失重接近 0g)
         float abs_g = sqrt(x*x + y*y + z*z);
         
         last_x = x; last_y = y; last_z = z;
@@ -300,7 +300,8 @@ static void accel_logic_task(void *arg) {
         }
 
         // 如果检测到剧烈震动，并且在过去 1.5 秒内发生过“失重”！
-        if (diff_total > 2.5f) { // 提高撞击阈值，过滤普通跑�?            int64_t current_time = esp_timer_get_time() / 1000;
+        if (diff_total > 2.5f) { // 提高撞击阈值，过滤普通跑跳
+            int64_t current_time = esp_timer_get_time() / 1000;
             if (current_time - freefall_time < 1500) { 
                 if (!is_shocked) {
                     ESP_LOGW(TAG, "Freefall + Impact detected! Checking for inactivity...");
@@ -313,16 +314,19 @@ static void accel_logic_task(void *arg) {
         if (is_shocked) {
             int64_t current_time = esp_timer_get_time() / 1000;
             
-            // 撞击发生 1 秒后（缓冲期结束），如果人还在持续乱�?(> 0.4g)
+            // 撞击发生 1 秒后（缓冲期结束），如果人还在持续乱动 (> 0.4g)
             // 说明可能是普通的跑跳或者剧烈活动，并不是摔倒昏迷，取消报警
             if (diff_total > 0.4f && (current_time - shock_time > 1000)) {
                 ESP_LOGI(TAG, "Movement detected (%.2f g) after shock. Fall alert cancelled.", diff_total);
                 is_shocked = false;
             } 
-            // 如果撞击结束后，持续 5 秒钟几乎没有任何动作（静止不�?< 0.4g�?            // 极大概率是摔倒且无法动弹，触�?SOS�?            else if (current_time - shock_time > 5000) {
+            // 如果撞击结束后，持续 5 秒钟几乎没有任何动作（静止不动 < 0.4g）
+            // 极大概率是摔倒且无法动弹，触发 SOS
+            else if (current_time - shock_time > 5000) {
                 ESP_LOGE(TAG, "ALERT! Severe impact followed by 5s of inactivity. Triggering SOS!");
                 get_tracker_data()->is_sos = 1;
-                is_shocked = false; // 触发完毕，重置状�?            }
+                is_shocked = false; // 触发完毕，重置状态
+            }
         }
         
         vTaskDelay(100 / portTICK_PERIOD_MS); // 10Hz poll
@@ -376,7 +380,7 @@ static void lora_rx_task(void *arg) {
     while(1) {
         if(lora_sx1268_receive(rx_buf, &rx_len)) {
             rx_buf[rx_len] = '\0';
-            ESP_LOGI(TAG, "?? LoRa Received: %s", (char*)rx_buf);
+            ESP_LOGI(TAG, "LoRa Received: %s", (char*)rx_buf);
             
             tracker_data_t *data = get_tracker_data();
             strncpy(data->last_rx_msg, (char*)rx_buf, sizeof(data->last_rx_msg) - 1);
@@ -400,7 +404,8 @@ static void lora_rx_task(void *arg) {
         static int rssi_timer = 0;
         int rssi_dbm = lora_sx1268_get_rssi();
         if (rssi_dbm > -70) { // 只有极其强烈的信号才打印
-            if (rssi_timer++ % 100 == 0) { // 每秒最多打一�?                ESP_LOGI(TAG, "\xE2\x9A\xA1 RF PHYSICAL SIGNAL DETECTED! RSSI: %d dBm", rssi_dbm);
+            if (rssi_timer++ % 100 == 0) { // 每秒最多打印一次
+                ESP_LOGI(TAG, "\xE2\x9A\xA1 RF PHYSICAL SIGNAL DETECTED! RSSI: %d dBm", rssi_dbm);
             }
         }
         vTaskDelay(10 / portTICK_PERIOD_MS);
@@ -427,14 +432,14 @@ static void tx_task(void *arg) {
 }
 
 void app_main(void) {
-    ESP_LOGI(TAG, "Starting Tracker Node...");
+    ESP_LOGI(TAG, "Starting LoRa Base Station...");
 
     gpio_reset_pin(LED_PIN);
     gpio_set_direction(LED_PIN, GPIO_MODE_OUTPUT);
 
     wifi_web_server_init();
     lora_sx1268_init();
-    dtu_uart_init(); // 初始�?4G DTU 串口
+    dtu_uart_init(); // 初始化 4G DTU 串口
 
     // 因为目前只连接了 LoRa，暂时注释掉其他传感器的初始化和任务
     // i2c_master_init();
