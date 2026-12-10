@@ -32,6 +32,7 @@ HTTP_PORT = int(os.environ.get('HTTP_PORT', 8000))
 TCP_PORT = int(os.environ.get('TCP_PORT', 8001))
 FRAME_MIN_FIELDS = 7          # ID,LAT,LON,ALT,SPD,TIME,SOS
 DEDUP_TTL_SEC = 180           # 同一 (ID,SEQ) 的去重窗口
+OFFLINE_SEC = 60              # 超过这么久没上报就认为该节点失联（正常 10 s 一帧，SOS 已确认时 30 s）
 LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
 FRAME_LOG = os.path.join(LOG_DIR, 'frames.jsonl')
 # 可选白名单：ALLOWED_IDS="n01,n02,base-01"。留空表示不限制（联调用）。
@@ -243,7 +244,22 @@ class WebRequestHandler(http.server.SimpleHTTPRequestHandler):
 
         if self.path == '/api/data':
             with state_lock:
-                body = json.dumps(global_state, ensure_ascii=False).encode('utf-8')
+                body_obj = dict(global_state)
+                now = time.time()
+                nodes = {}
+                offline = []
+                for node_id, st in global_state["nodes"].items():
+                    item = dict(st)
+                    # 工牌最怕「人没动静了也没人知道」：这里给出在线/失联判断，
+                    # 前端可以据此把失联节点标灰并提示「请确认人员状态」。
+                    item["online"] = (now - st.get("timestamp", 0)) < OFFLINE_SEC
+                    item["age_sec"] = round(now - st.get("timestamp", 0), 1)
+                    nodes[node_id] = item
+                    if not item["online"]:
+                        offline.append(node_id)
+                body_obj["nodes"] = nodes
+                body_obj["offline_nodes"] = sorted(offline)
+                body = json.dumps(body_obj, ensure_ascii=False).encode('utf-8')
             self.send_response(200)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Access-Control-Allow-Origin', '*')
@@ -254,7 +270,11 @@ class WebRequestHandler(http.server.SimpleHTTPRequestHandler):
         if self.path == '/api/health':
             with state_lock:
                 link = dict(global_state["link"])
-            now = time.time()
+                now = time.time()
+                offline = [nid for nid, st in global_state["nodes"].items()
+                           if (now - st.get("timestamp", 0)) >= OFFLINE_SEC]
+                link['offline_nodes'] = sorted(offline)
+                link['offline_count'] = len(offline)
             link['age_sec'] = (now - link['last_rx']) if link['last_rx'] else None
             link['uptime_sec'] = now - link['started_at']
             # 60 秒没有任何合法帧就认为链路不健康

@@ -24,6 +24,7 @@ def check_sos_status() -> dict:
             
             danger_nodes = []
             resolved_nodes = []
+            offline_nodes = []
             for node_id, node_data in nodes.items():
                 # 如果这个节点发出了SOS，并且是在最近 5 分钟内 (300秒) 发出的
                 if node_data.get("sos") == 1 and (time.time() - node_data.get("timestamp", 0)) < 300:
@@ -31,14 +32,30 @@ def check_sos_status() -> dict:
                 # 如果这个节点刚刚解除危险 (十分钟内)
                 elif node_data.get("recently_resolved") and (time.time() - node_data.get("resolved_time", 0)) < 600:
                     resolved_nodes.append(node_id)
-            
+
+                # 失联：超过 60 s 没有任何上报（工牌摘掉、关机、或掉出覆盖）
+                if node_data.get("online") is False:
+                    offline_nodes.append(node_id)
+
+            offline_text = ""
+            if offline_nodes:
+                offline_text = (f"另外，【{', '.join(offline_nodes)}】已超过 1 分钟没有上报，"
+                                f"可能是设备离网或人员失去意识，请确认。")
+
             if danger_nodes:
                 result_text = f"警告：发现紧急情况！【{', '.join(danger_nodes)}】正在遭遇危险并按下了SOS按钮！请立即调度救援！"
                 if resolved_nodes:
                     result_text += f"另外，刚刚【{', '.join(resolved_nodes)}】遇到了危险，但现在已经安全了。"
+                if offline_text:
+                    result_text += offline_text
                 return {"success": True, "result": result_text}
-            elif resolved_nodes:
-                return {"success": True, "result": f"目前没有人遇到危险。但是刚刚【{', '.join(resolved_nodes)}】遇到了危险，现在已经确认解除并恢复安全。"}
+            elif resolved_nodes or offline_nodes:
+                result_text = "目前没有人正在求救。"
+                if resolved_nodes:
+                    result_text += f"刚刚【{', '.join(resolved_nodes)}】遇到了危险，现在已经确认解除并恢复安全。"
+                if offline_text:
+                    result_text += offline_text
+                return {"success": True, "result": result_text}
             else:
                 return {"success": True, "result": "安全：目前所有人员安全，未收到任何有效的SOS求救信号。"}
                 

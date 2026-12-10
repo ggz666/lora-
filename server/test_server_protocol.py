@@ -76,6 +76,8 @@ def main():
         n = d['nodes'].get('n01', {})
         check('节点状态写入', n.get('sos') == 0 and abs(n.get('lat', 0) - 30.12345) < 1e-6)
         check('温湿度解析', n.get('temp') == 23.4 and n.get('hum') == 55.0, f"temp={n.get('temp')} hum={n.get('hum')}")
+        check('在线标志与失联列表', n.get('online') is True and 'offline_nodes' in d,
+              f"online={n.get('online')} offline={d.get('offline_nodes')}")
 
         # --- 2. 粘包：两帧挤在一个 TCP 段里 ---
         s.sendall(b'n02,30.2,120.5,10,1.0,143026,1,25,60,2001\r\nn03,30.3,120.6,11,1.1,143027,0,26,61,3001\r\n')

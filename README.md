@@ -122,6 +122,7 @@
 | AI 语音查询 | `server/mcp_sos.py` + `mcp_pipe.py` | MCP 工具 `check_sos_status`，区分「正在求救」与「刚脱险」 |
 | 温湿度采集与上云 | `shtc3_read_temp_hum()` + 协议 v2 | SHTC3 数据已进 CSV 帧末尾，云端 `nodes[id].temp/hum` 可查（v2 新增） |
 | 送达双向确认 | `handle_ack_frame()` / `air_tx_task()` | 服务端 ACK → 基站 LoRa 广播 → 节点停止接力、闪灯提示（v2 新增） |
+| 失联检测 | `server/server.py` + `mcp_sos.py` | 超过 60 s 没上报即标记 `online=false` 并写入 `offline_nodes`，语音查询也会报「某人已失联」 |
 
 ### 🟡 部分实现（有硬件/有代码，但链路不通）
 
@@ -373,9 +374,9 @@ n01,30.12345,120.54321,45.6,3.2,143025,1,23.4,55,1001
 }
 ```
 
-服务端 `/api/data` 额外提供 `nodes`（按 ID 聚合，含 `temp`/`hum`/`seq`/`lat`/`lon`）、
-`link`（链路统计）与 `recently_resolved` / `resolved_time`（区分「正在求救」与「刚刚脱险」）。
-链路健康单独走 `/api/health`：
+服务端 `/api/data` 额外提供 `nodes`（按 ID 聚合，含 `temp`/`hum`/`seq`/`lat`/`lon`/`online`/`age_sec`）、
+`offline_nodes`（失联节点列表）、`link`（链路统计）与 `recently_resolved` / `resolved_time`
+（区分「正在求救」与「刚刚脱险」）。链路健康单独走 `/api/health`：
 
 ```json
 {"frames_ok": 92, "frames_bad": 0, "dup_dropped": 4, "pings": 10,
