@@ -11,9 +11,9 @@ extern "C" {
 #define LORA_MOSI_PIN  11
 #define LORA_MISO_PIN  13
 #define LORA_SCK_PIN   12
-#define LORA_DIO1_PIN  14
-#define LORA_BUSY_PIN  21
-#define LORA_RST_PIN   47
+#define LORA_DIO1_PIN  15
+#define LORA_BUSY_PIN  14
+#define LORA_RST_PIN   48
 
 void lora_sx1268_init(void);
 void lora_sx1268_send(uint8_t *data, uint8_t len);

@@ -1,0 +1,13 @@
+# 统一换行策略：仓库内存 LF，检出时按平台还原
+* text=auto eol=lf
+
+# Windows 批处理必须保持 CRLF
+*.bat text eol=crlf
+
+# 二进制资源不做换行转换与文本 diff
+*.pdf  binary
+*.docx binary
+*.png  binary
+*.jpg  binary
+*.bin  binary
+*.elf  binary

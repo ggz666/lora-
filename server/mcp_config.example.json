@@ -1,0 +1,11 @@
+{
+  "_comment": "可选配置：mcp_pipe.py 不带参数运行时读取本文件（复制为 mcp_config.json）。也可以直接 `python mcp_pipe.py mcp_sos.py` 跳过本文件。",
+  "mcpServers": {
+    "rescue-command-center": {
+      "type": "stdio",
+      "command": "python",
+      "args": ["mcp_sos.py"],
+      "env": {}
+    }
+  }
+}

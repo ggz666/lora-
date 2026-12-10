@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>智能基站监控大屏 - 追踪与搜救系统</title>
+    <!-- 引入 Paho MQTT 客户端库 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js"></script>
+    <style>
+        :root {
+            --bg-color: #0f172a;
+            --glass-bg: rgba(30, 41, 59, 0.7);
+            --glass-border: rgba(255, 255, 255, 0.1);
+            --text-main: #f8fafc;
+            --text-muted: #94a3b8;
+            --accent: #38bdf8;
+            --danger: #ef4444;
+            --success: #22c55e;
+        }
+
+        body, html {
+            margin: 0;
+            padding: 0;
+            font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+            background-color: var(--bg-color);
+            color: var(--text-main);
+            height: 100vh;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            transition: background-color 0.3s ease;
+        }
+
+        /* 紧急警报红色闪烁动画 */
+        @keyframes sosFlash {
+            0% { background-color: var(--bg-color); }
+            50% { background-color: #7f1d1d; }
+            100% { background-color: var(--bg-color); }
+        }
+
+        body.sos-active {
+            animation: sosFlash 1s infinite;
+        }
+
+        header {
+            padding: 20px 40px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background: var(--glass-bg);
+            backdrop-filter: blur(10px);
+            border-bottom: 1px solid var(--glass-border);
+            z-index: 10;
+        }
+
+        h1 {
+            margin: 0;
+            font-weight: 600;
+            font-size: 24px;
+            letter-spacing: 1px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .status-indicator {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 14px;
+        }
+
+        .dot {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            background-color: var(--danger);
+            box-shadow: 0 0 10px var(--danger);
+        }
+
+        .dot.connected {
+            background-color: var(--success);
+            box-shadow: 0 0 10px var(--success);
+        }
+
+        .container {
+            flex: 1;
+            padding: 40px;
+            display: flex;
+            gap: 30px;
+            overflow: hidden;
+        }
+
+        .panel {
+            background: var(--glass-bg);
+            backdrop-filter: blur(16px);
+            border: 1px solid var(--glass-border);
+            border-radius: 20px;
+            padding: 24px;
+            display: flex;
+            flex-direction: column;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+        }
+
+        .log-panel {
+            flex: 2;
+        }
+
+        .alert-panel {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            position: relative;
+            overflow: hidden;
+        }
+
+        h2 {
+            margin-top: 0;
+            font-size: 18px;
+            color: var(--accent);
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            border-bottom: 1px solid var(--glass-border);
+            padding-bottom: 12px;
+            margin-bottom: 20px;
+        }
+
+        #log-container {
+            flex: 1;
+            overflow-y: auto;
+            font-family: 'Fira Code', monospace;
+            font-size: 14px;
+            padding-right: 10px;
+        }
+
+        .log-entry {
+            padding: 10px 14px;
+            border-radius: 8px;
+            margin-bottom: 8px;
+            background: rgba(255,255,255,0.03);
+            border-left: 4px solid var(--text-muted);
+            animation: slideIn 0.3s ease-out forwards;
+            word-wrap: break-word;
+        }
+
+        .log-entry.sos-log {
+            border-left-color: var(--danger);
+            background: rgba(239, 68, 68, 0.1);
+            color: #fca5a5;
+        }
+
+        @keyframes slideIn {
+            from { opacity: 0; transform: translateX(-20px); }
+            to { opacity: 1; transform: translateX(0); }
+        }
+
+        /* 滚动条美化 */
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.2); border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.4); }
+
+        .sos-icon {
+            font-size: 80px;
+            margin-bottom: 20px;
+            filter: drop-shadow(0 0 20px var(--danger));
+            display: none;
+        }
+
+        .sos-active .sos-icon {
+            display: block;
+            animation: pulse 1s infinite;
+        }
+
+        @keyframes pulse {
+            0% { transform: scale(1); opacity: 1; }
+            50% { transform: scale(1.2); opacity: 0.8; }
+            100% { transform: scale(1); opacity: 1; }
+        }
+
+        .sos-text {
+            font-size: 24px;
+            font-weight: bold;
+            color: var(--danger);
+            display: none;
+        }
+
+        .sos-active .sos-text {
+            display: block;
+        }
+
+        .normal-text {
+            color: var(--text-muted);
+            font-size: 18px;
+        }
+        
+        .sos-active .normal-text {
+            display: none;
+        }
+
+        .btn-dismiss {
+            margin-top: 30px;
+            background: var(--danger);
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 8px;
+            font-size: 16px;
+            cursor: pointer;
+            font-weight: bold;
+            display: none;
+            transition: background 0.2s;
+        }
+
+        .btn-dismiss:hover { background: #dc2626; }
+        .sos-active .btn-dismiss { display: block; }
+        
+        .audio-toggle {
+            background: transparent;
+            border: 1px solid var(--glass-border);
+            color: var(--text-main);
+            padding: 8px 16px;
+            border-radius: 20px;
+            cursor: pointer;
+            font-size: 12px;
+            transition: all 0.2s;
+        }
+        
+        .audio-toggle:hover {
+            background: rgba(255,255,255,0.1);
+        }
+    </style>
+</head>
+<body>
+
+    <header>
+        <h1>🌐 智能追踪基站 - 监控大屏</h1>
+        <div style="display: flex; gap: 20px; align-items: center;">
+            <button class="audio-toggle" id="audioBtn" onclick="toggleAudio()">🔊 开启报警音</button>
+            <div class="status-indicator">
+                <div class="dot" id="statusDot"></div>
+                <span id="statusText">正在连接云服务器...</span>
+            </div>
+        </div>
+    </header>
+
+    <div class="container">
+        <div class="panel log-panel">
+            <h2>📡 实时接收数据流 (LoRa -> 4G)</h2>
+            <div id="log-container">
+                <!-- Logs will appear here -->
+                <div class="log-entry" style="color: var(--text-muted); border-left-color: transparent;">等待设备上传数据...</div>
+            </div>
+        </div>
+
+        <div class="panel alert-panel">
+            <h2>🚨 紧急状态监控</h2>
+            <div class="normal-text">当前系统运行正常<br><br>未检测到求救信号</div>
+            
+            <div class="sos-icon">🆘</div>
+            <div class="sos-text">警告：收到 SOS 求救信号！<br><span id="sos-detail" style="font-size: 14px; font-weight: normal; margin-top: 10px; display: block;"></span></div>
+            
+            <button class="btn-dismiss" onclick="dismissSos()">关闭警报 (已响应)</button>
+        </div>
+    </div>
+
+    <script>
+        // --- 配置 MQTT 参数 ---
+        // 使用公共 EMQX 免费测试服务器
+        const broker = "broker.emqx.io";
+        const port = 8083; // EMQX 的 WebSocket 端口
+        const clientId = "web_dashboard_" + Math.random().toString(16).substr(2, 8);
+        const topic = "jizhan/lora_data";
+
+        // 创建 Paho MQTT 客户端
+        const client = new Paho.MQTT.Client(broker, port, clientId);
+
+        const statusDot = document.getElementById('statusDot');
+        const statusText = document.getElementById('statusText');
+        const logContainer = document.getElementById('log-container');
+        let isSosActive = false;
+        
+        // 报警音 (使用浏览器自带的 Web Audio API 简单的蜂鸣器)
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        let audioAllowed = false;
+        let oscillator = null;
+
+        function toggleAudio() {
+            audioAllowed = !audioAllowed;
+            const btn = document.getElementById('audioBtn');
+            btn.innerText = audioAllowed ? "🔊 报警音已开启" : "🔇 报警音已关闭";
+            btn.style.borderColor = audioAllowed ? "var(--success)" : "var(--glass-border)";
+            if(audioCtx.state === 'suspended') {
+                audioCtx.resume();
+            }
+        }
+
+        function playSosSound() {
+            if (!audioAllowed || oscillator) return;
+            oscillator = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+            oscillator.type = 'square';
+            oscillator.frequency.setValueAtTime(800, audioCtx.currentTime); // 800Hz
+            oscillator.frequency.setValueAtTime(1000, audioCtx.currentTime + 0.5); // 1000Hz 交替
+            
+            // 简单的交替音循环
+            setInterval(() => {
+                if(oscillator) {
+                    oscillator.frequency.value = oscillator.frequency.value === 800 ? 1000 : 800;
+                }
+            }, 500);
+
+            gainNode.gain.value = 0.1; // 音量控制
+            oscillator.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+            oscillator.start();
+        }
+
+        function stopSosSound() {
+            if (oscillator) {
+                oscillator.stop();
+                oscillator.disconnect();
+                oscillator = null;
+            }
+        }
+
+        // MQTT 连接成功回调
+        client.onConnectionLost = function (responseObject) {
+            statusDot.classList.remove('connected');
+            statusText.innerText = "连接已断开, 尝试重连...";
+            setTimeout(connectMQTT, 3000);
+        };
+
+        // 收到 MQTT 消息回调
+        client.onMessageArrived = function (message) {
+            const payload = message.payloadString;
+            console.log("Received:", payload);
+            addLog(payload);
+            checkSos(payload);
+        };
+
+        function connectMQTT() {
+            statusText.innerText = "连接中...";
+            client.connect({
+                onSuccess: function() {
+                    statusDot.classList.add('connected');
+                    statusText.innerText = "已连接云端 (监听: " + topic + ")";
+                    client.subscribe(topic);
+                    addLog("[System] Web Dashboard 连接服务器成功");
+                },
+                onFailure: function(err) {
+                    statusText.innerText = "连接失败，重试中...";
+                    setTimeout(connectMQTT, 3000);
+                }
+            });
+        }
+
+        function addLog(msg) {
+            const time = new Date().toLocaleTimeString();
+            // 简单解析，如果包含 SOS 且没有明确的 SOS:0 则报警
+            const isSos = msg.toUpperCase().includes("SOS") && !msg.includes("SOS:0");
+            
+            const div = document.createElement('div');
+            div.className = 'log-entry' + (isSos ? ' sos-log' : '');
+            div.innerText = `[${time}] ${msg}`;
+            
+            logContainer.insertBefore(div, logContainer.firstChild);
+            
+            // 保持最多显示 100 条日志
+            if(logContainer.children.length > 100) {
+                logContainer.removeChild(logContainer.lastChild);
+            }
+        }
+
+        function checkSos(msg) {
+            // 解析规则：如果包含 SOS 且不是 SOS:0，就认为触发了报警
+            const upperMsg = msg.toUpperCase();
+            if (upperMsg.includes("SOS") && !upperMsg.includes("SOS:0")) {
+                triggerSos(msg);
+            }
+        }
+
+        function triggerSos(msg) {
+            if (!isSosActive) {
+                isSosActive = true;
+                document.body.classList.add('sos-active');
+                playSosSound();
+            }
+            document.getElementById('sos-detail').innerText = "来源数据: " + msg;
+        }
+
+        function dismissSos() {
+            isSosActive = false;
+            document.body.classList.remove('sos-active');
+            stopSosSound();
+        }
+
+        // 初始化启动
+        connectMQTT();
+    </script>
+</body>
+</html>

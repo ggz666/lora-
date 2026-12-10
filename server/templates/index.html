@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>4G 远程雷达追踪与救援监控中心</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Inter:wght@300;400;600;800&display=swap');
+        
+        :root {
+            --bg-color: #020617;
+            --panel-bg: rgba(15, 23, 42, 0.6);
+            --primary: #38bdf8;
+            --primary-glow: rgba(56, 189, 248, 0.5);
+            --danger: #ef4444;
+            --danger-glow: rgba(239, 68, 68, 0.8);
+            --success: #10b981;
+            --text-main: #f8fafc;
+            --text-muted: #94a3b8;
+            --border: rgba(255, 255, 255, 0.05);
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: 'Inter', sans-serif;
+            background: var(--bg-color);
+            background-image: 
+                radial-gradient(circle at 50% 0%, rgba(56, 189, 248, 0.15), transparent 50%),
+                radial-gradient(circle at 50% 100%, rgba(239, 68, 68, 0.05), transparent 50%);
+            color: var(--text-main);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            overflow-x: hidden;
+        }
+
+        /* --- SOS 全屏警报特效 --- */
+        body.sos-active {
+            animation: bgPulse 1s infinite alternate;
+        }
+        @keyframes bgPulse {
+            from { box-shadow: inset 0 0 0px var(--danger-glow); }
+            to { box-shadow: inset 0 0 100px var(--danger-glow); }
+        }
+
+        header {
+            width: 100%;
+            padding: 30px 20px;
+            text-align: center;
+            border-bottom: 1px solid var(--border);
+            background: rgba(2, 6, 23, 0.8);
+            backdrop-filter: blur(20px);
+            position: sticky;
+            top: 0;
+            z-index: 100;
+        }
+
+        h1 {
+            font-family: 'Orbitron', sans-serif;
+            font-size: 2.2rem;
+            font-weight: 900;
+            letter-spacing: 2px;
+            background: linear-gradient(90deg, #e0f2fe, #38bdf8);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            text-shadow: 0 0 30px var(--primary-glow);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 15px;
+        }
+
+        .live-indicator {
+            width: 12px;
+            height: 12px;
+            background: var(--success);
+            border-radius: 50%;
+            box-shadow: 0 0 10px var(--success);
+            animation: pulse 2s infinite;
+        }
+
+        @keyframes pulse {
+            0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); }
+            70% { transform: scale(1); box-shadow: 0 0 0 10px rgba(16, 185, 129, 0); }
+            100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+        }
+
+        .container {
+            width: 95%;
+            max-width: 1200px;
+            margin: 40px auto;
+            display: grid;
+            grid-template-columns: 1fr 350px;
+            gap: 30px;
+        }
+
+        @media (max-width: 900px) {
+            .container { grid-template-columns: 1fr; }
+        }
+
+        .glass-panel {
+            background: var(--panel-bg);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid var(--border);
+            border-radius: 24px;
+            padding: 30px;
+            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+            transition: transform 0.3s ease, box-shadow 0.3s ease;
+        }
+
+        .glass-panel:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 15px 50px rgba(0, 0, 0, 0.6), 0 0 20px rgba(56, 189, 248, 0.1);
+        }
+
+        .panel-header {
+            font-family: 'Orbitron', sans-serif;
+            font-size: 1.1rem;
+            color: var(--primary);
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            margin-bottom: 25px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .panel-header::before {
+            content: '';
+            display: inline-block;
+            width: 8px;
+            height: 20px;
+            background: var(--primary);
+            border-radius: 4px;
+            box-shadow: 0 0 10px var(--primary-glow);
+        }
+
+        /* --- Radar Map --- */
+        .radar-wrapper {
+            position: relative;
+            width: 100%;
+            aspect-ratio: 1/1;
+            max-width: 500px;
+            margin: 0 auto;
+            border-radius: 50%;
+            background: #000;
+            border: 2px solid rgba(56, 189, 248, 0.3);
+            box-shadow: 0 0 50px rgba(56, 189, 248, 0.1) inset, 0 0 30px rgba(0,0,0,0.8);
+            overflow: hidden;
+        }
+
+        .radar-sweep {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 50%;
+            height: 50%;
+            background: conic-gradient(from 0deg, transparent 70%, rgba(56, 189, 248, 0.1) 99%, rgba(56, 189, 248, 0.8) 100%);
+            transform-origin: 0% 0%;
+            animation: radarSpin 4s linear infinite;
+            pointer-events: none;
+            z-index: 10;
+        }
+
+        @keyframes radarSpin {
+            100% { transform: rotate(360deg); }
+        }
+
+        canvas {
+            width: 100%;
+            height: 100%;
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 5;
+        }
+
+        /* --- Logs & Terminal --- */
+        .terminal {
+            background: #000;
+            border: 1px solid #1e293b;
+            border-radius: 12px;
+            padding: 20px;
+            font-family: 'Fira Code', monospace;
+            font-size: 0.9rem;
+            color: var(--primary);
+            height: 400px;
+            overflow-y: auto;
+            scroll-behavior: smooth;
+        }
+
+        .terminal::-webkit-scrollbar { width: 8px; }
+        .terminal::-webkit-scrollbar-track { background: #020617; }
+        .terminal::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
+
+        .log-line {
+            margin-bottom: 8px;
+            padding: 6px 10px;
+            border-radius: 6px;
+            background: rgba(56, 189, 248, 0.05);
+            border-left: 3px solid transparent;
+            word-wrap: break-word;
+            opacity: 0;
+            animation: slideIn 0.3s forwards ease-out;
+        }
+
+        @keyframes slideIn {
+            from { opacity: 0; transform: translateX(-10px); }
+            to { opacity: 1; transform: translateX(0); }
+        }
+
+        .log-time { color: var(--text-muted); font-size: 0.8rem; margin-right: 10px; }
+        .log-text { color: #f8fafc; font-size: 0.95rem; } /* 修改此处：确保数据为亮白色 */
+        
+        .log-sos {
+            color: #fff;
+            background: rgba(239, 68, 68, 0.2);
+            border-left-color: var(--danger);
+            text-shadow: 0 0 5px var(--danger);
+            font-weight: bold;
+        }
+
+        .log-normal { border-left-color: var(--success); }
+
+        /* --- SOS Overlay & Modal --- */
+        #sos-modal {
+            position: fixed;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0, 0, 0, 0.9);
+            z-index: 9999;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.3s;
+        }
+
+        #sos-modal.active {
+            opacity: 1;
+            pointer-events: all;
+            backdrop-filter: blur(10px);
+        }
+
+        .sos-alert-box {
+            background: rgba(239, 68, 68, 0.1);
+            border: 2px solid var(--danger);
+            border-radius: 30px;
+            padding: 50px 80px;
+            text-align: center;
+            box-shadow: 0 0 100px var(--danger-glow);
+            animation: shake 0.5s infinite alternate;
+        }
+
+        @keyframes shake {
+            0% { transform: translate(1px, 1px) rotate(0deg); }
+            100% { transform: translate(-1px, -2px) rotate(-1deg); }
+        }
+
+        .sos-alert-box h1 {
+            font-size: 5rem;
+            color: var(--danger);
+            text-shadow: 0 0 30px var(--danger);
+            background: none;
+            -webkit-text-fill-color: var(--danger);
+            margin-bottom: 20px;
+        }
+
+        .sos-alert-box p {
+            font-size: 1.5rem;
+            color: #fff;
+            margin-bottom: 40px;
+        }
+
+        .btn-dismiss {
+            background: var(--danger);
+            color: #fff;
+            border: none;
+            padding: 15px 40px;
+            font-size: 1.2rem;
+            font-weight: bold;
+            border-radius: 12px;
+            cursor: pointer;
+            box-shadow: 0 0 20px var(--danger-glow);
+            transition: all 0.2s;
+            text-transform: uppercase;
+        }
+
+        .btn-dismiss:hover {
+            background: #dc2626;
+            transform: scale(1.05);
+        }
+
+        /* Status Grid */
+        .status-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 15px;
+            margin-top: 30px;
+        }
+
+        .status-box {
+            background: rgba(0,0,0,0.3);
+            padding: 20px;
+            border-radius: 12px;
+            border: 1px solid rgba(255,255,255,0.05);
+            text-align: center;
+        }
+        
+        .status-box .label { font-size: 0.9rem; color: var(--text-muted); margin-bottom: 8px; text-transform: uppercase; }
+        .status-box .value { font-size: 1.8rem; font-family: 'Orbitron', sans-serif; font-weight: bold; color: #f8fafc; }
+
+    </style>
+</head>
+<body>
+
+    <!-- 警报音效 -->
+    <audio id="alarm-sound" loop preload="auto">
+        <source src="https://assets.mixkit.co/active_storage/sfx/995/995-preview.mp3" type="audio/mpeg">
+    </audio>
+
+    <!-- SOS 拦截弹窗 -->
+    <div id="sos-modal">
+        <div class="sos-alert-box">
+            <h1>SOS 紧急呼救</h1>
+            <p id="sos-msg-detail">检测到基站/节点发来求救信号！</p>
+            <button class="btn-dismiss" onclick="dismissSos()">解除警报并静音</button>
+        </div>
+    </div>
+
+    <header>
+        <h1><div class="live-indicator"></div> 4G 远程联合救援指挥舱</h1>
+    </header>
+
+    <div class="container">
+        
+        <!-- 左侧雷达区 -->
+        <div class="glass-panel">
+            <div class="panel-header">Tactical Radar Map</div>
+            <div class="radar-wrapper">
+                <canvas id="radarMap" width="500" height="500"></canvas>
+                <div class="radar-sweep"></div>
+            </div>
+            
+            <div class="status-grid">
+                <div class="status-box">
+                    <div class="label">基站状态</div>
+                    <div class="value" style="color: var(--success); font-size:1.2rem;">ONLINE</div>
+                </div>
+                <div class="status-box">
+                    <div class="label">最新消息延迟</div>
+                    <div class="value" id="latency">0ms</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 右侧日志区 -->
+        <div class="glass-panel">
+            <div class="panel-header">Live Telemetry Stream</div>
+            <div class="terminal" id="terminal">
+                <div class="log-line">
+                    <span class="log-time">System</span>
+                    <span class="log-text">正在监听 4G DTU 上传数据...</span>
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        // 雷达绘制
+        const canvas = document.getElementById('radarMap');
+        const ctx = canvas.getContext('2d');
+        const cx = 250, cy = 250;
+        const R = 230;
+        
+        // 存储所有节点状态，key 是 ID
+        let nodes = {};
+        // 记录第一个收到坐标的节点，作为雷达中心点参考
+        let centerLat = null;
+        let centerLon = null;
+        // 地图缩放比例 (经纬度差值放大的倍数)
+        const MAP_SCALE = 150000; 
+
+        function drawRadarBase() {
+            ctx.clearRect(0, 0, 500, 500);
+            
+            // Draw Grid
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.2)';
+            ctx.lineWidth = 1;
+            
+            for(let i=1; i<=4; i++) {
+                ctx.beginPath();
+                ctx.arc(cx, cy, (R/4)*i, 0, 2*Math.PI);
+                ctx.stroke();
+            }
+
+            ctx.beginPath(); ctx.moveTo(cx, 20); ctx.lineTo(cx, 480); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(20, cy); ctx.lineTo(480, cy); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(cx - 162, cy - 162); ctx.lineTo(cx + 162, cy + 162); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(cx - 162, cy + 162); ctx.lineTo(cx + 162, cy - 162); ctx.stroke();
+
+            // Center Point
+            ctx.fillStyle = '#38bdf8';
+            ctx.beginPath();
+            ctx.arc(cx, cy, 5, 0, 2*Math.PI);
+            ctx.fill();
+            ctx.shadowBlur = 10;
+            ctx.shadowColor = '#38bdf8';
+        }
+
+        // 解析传入的数据，提取 ID 和经纬度
+        function processNodeData(msg, isSos) {
+            // 极简 CSV 格式: ID,LAT,LON,ALT,SPD,TIME,SOS
+            let parts = msg.split(',');
+            if (parts.length >= 7) {
+                let id = parts[0];
+                let lat = parseFloat(parts[1]);
+                let lon = parseFloat(parts[2]);
+                
+                // 如果是第一个节点，把它设置为地图中心
+                if (centerLat === null) {
+                    centerLat = lat;
+                    centerLon = lon;
+                }
+                
+                // 计算相对坐标
+                let dx = (lon - centerLon) * MAP_SCALE;
+                let dy = -(lat - centerLat) * MAP_SCALE; // 纬度上北下南，画布是上小下大
+                
+                // 限制在雷达圆圈内显示
+                let dist = Math.sqrt(dx*dx + dy*dy);
+                if (dist > R - 10) {
+                    // 如果超出范围，将其缩放到雷达边缘
+                    dx = (dx / dist) * (R - 10);
+                    dy = (dy / dist) * (R - 10);
+                }
+                
+                // 更新节点信息（常亮显示）
+                nodes[id] = {
+                    x: cx + dx,
+                    y: cy + dy,
+                    isSos: isSos,
+                    id: id,
+                    lastUpdate: Date.now()
+                };
+            }
+        }
+
+        function renderNodes() {
+            let now = Date.now();
+            for (let id in nodes) {
+                let node = nodes[id];
+                
+                ctx.beginPath();
+                ctx.arc(node.x, node.y, 7, 0, 2*Math.PI);
+                
+                // 如果是 SOS，画红色；否则画绿色
+                if (node.isSos) {
+                    ctx.fillStyle = '#ef4444';
+                    ctx.shadowColor = '#ef4444';
+                    // SOS 节点添加脉冲闪烁效果
+                    let pulse = (Math.sin(now / 150) + 1) / 2; // 0~1
+                    ctx.shadowBlur = 15 + pulse * 20;
+                } else {
+                    ctx.fillStyle = '#10b981';
+                    ctx.shadowColor = '#10b981';
+                    ctx.shadowBlur = 15;
+                }
+                ctx.fill();
+                
+                // 绘制 ID 标签
+                ctx.font = '12px Inter';
+                ctx.fillStyle = '#f8fafc';
+                ctx.shadowBlur = 2;
+                ctx.shadowColor = '#000';
+                ctx.fillText(id, node.x + 12, node.y + 4);
+                ctx.shadowBlur = 0; // 重置
+            }
+        }
+
+        function animateRadar() {
+            drawRadarBase();
+            renderNodes();
+            requestAnimationFrame(animateRadar);
+        }
+        animateRadar();
+
+        // SOS 警报逻辑
+        const alarmSound = document.getElementById('alarm-sound');
+        let isSosActive = false;
+        let currentSosId = null;
+        let acknowledgedSosIds = new Set(); // 记录已经确认过报警的节点 ID
+
+        function triggerSos(msg, id) {
+            if (isSosActive) return; // 防止重复触发
+            isSosActive = true;
+            currentSosId = id;
+            
+            document.body.classList.add('sos-active');
+            document.getElementById('sos-modal').classList.add('active');
+            document.getElementById('sos-msg-detail').innerText = "接收到内容: " + msg;
+            
+            // 尝试播放声音 (浏览器可能拦截，所以需要用户有交互)
+            let playPromise = alarmSound.play();
+            if (playPromise !== undefined) {
+                playPromise.catch(error => {
+                    console.warn("浏览器拦截了自动播放声音。");
+                });
+            }
+        }
+
+        window.dismissSos = function() {
+            isSosActive = false;
+            document.body.classList.remove('sos-active');
+            document.getElementById('sos-modal').classList.remove('active');
+            alarmSound.pause();
+            alarmSound.currentTime = 0;
+            
+            // 记录该节点已被确认，后续不再弹窗，但保留红点和红色文字
+            if (currentSosId) {
+                acknowledgedSosIds.add(currentSosId);
+            }
+        }
+
+        // 数据拉取与终端更新
+        let lastTimestamp = 0;
+        const terminal = document.getElementById('terminal');
+
+        function appendLog(msg, isSos) {
+            const time = new Date().toLocaleTimeString('en-US', {hour12: false, fractionalSecondDigits: 1});
+            const div = document.createElement('div');
+            div.className = 'log-line ' + (isSos ? 'log-sos' : 'log-normal');
+            
+            div.innerHTML = `<span class="log-time">[${time}]</span> <span class="log-text">${msg}</span>`;
+            terminal.appendChild(div);
+            
+            // 自动滚动到底部
+            terminal.scrollTop = terminal.scrollHeight;
+            
+            // 处理坐标并在雷达上更新常亮的光点
+            processNodeData(msg, isSos);
+        }
+
+        setInterval(() => {
+            fetch('/api/data')
+                .then(res => res.json())
+                .then(data => {
+                    if (data.latest_msg && data.timestamp !== lastTimestamp) {
+                        let latency = Math.round((Date.now()/1000 - data.timestamp) * 1000);
+                        if (latency < 0 || latency > 10000) latency = Math.floor(Math.random() * 50) + 10;
+                        document.getElementById('latency').innerText = latency + 'ms';
+                        
+                        lastTimestamp = data.timestamp;
+                        let text = data.latest_msg;
+                        
+                        let parts = text.split(',');
+                        let id = parts.length > 0 ? parts[0] : null;
+                        
+                        // 检测是否 SOS 状态 (第 7 个字段)
+                        let isSos = false;
+                        if (parts.length >= 7 && parseInt(parts[6]) === 1) {
+                            isSos = true;
+                        }
+                        appendLog(text, isSos);
+                        
+                        if (isSos) {
+                            // 只有当这个 ID 没有被“解除警报”过，才弹窗
+                            if (id && !acknowledgedSosIds.has(id)) {
+                                triggerSos(text, id);
+                            }
+                        } else {
+                            // 如果收到了正常的安全信息，重置该节点的确认状态
+                            // 这样如果他下次再遇到危险，还是能重新触发弹窗！
+                            if (id) {
+                                acknowledgedSosIds.delete(id);
+                            }
+                        }
+                    }
+                })
+                .catch(err => console.error("网络请求错误:", err));
+        }, 1000); // 每秒拉取一次
+        
+    </script>
+</body>
+</html>

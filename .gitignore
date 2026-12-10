@@ -1,78 +1,61 @@
-# macOS
-.DS_Store
-.AppleDouble
-.LSOverride
-
-# Directory metadata
-.directory
-
-# Temporary files
-*~
-*.swp
-*.swo
-*.bak
-*.tmp
-
-# Log files
-*.log
-
-# Build artifacts and directories
-**/build/
+# ---- 构建产物 (ESP-IDF) ----
 build/
-*.o
-*.a
-*.out
-*.exe # For any host-side utilities compiled on Windows
-
-# ESP-IDF specific build outputs
+**/build/
 *.bin
 *.elf
 *.map
-flasher_args.json # Generated in build directory
+*.o
+*.a
+*.out
+flasher_args.json
 sdkconfig.old
+sdkconfig.old.*
+# sdkconfig 含本机串口/网络等环境差异，按 ESP-IDF 惯例不入库；
+# 需要固定配置的贡献者请提交 sdkconfig.defaults。
 sdkconfig
-
-# ESP-IDF dependencies
-# For older versions or manual component management
-/components/.idf/
-**/components/.idf/
-# For modern ESP-IDF component manager
 managed_components/
-# If ESP-IDF tools are installed/referenced locally to the project
-.espressif/
+dependencies.lock
 
-# CMake generated files
+# ---- CMake / 编译中间文件 ----
 CMakeCache.txt
 CMakeFiles/
 cmake_install.cmake
 install_manifest.txt
 CTestTestfile.cmake
-
-# Python environment files
-*.pyc
-*.pyo
-*.pyd
-__pycache__/
-*.egg-info/
-dist/
-
-# Virtual environment folders
-venv/
-.venv/
-env/
-
-# Language Servers
-.clangd/
-.ccls-cache/
 compile_commands.json
+.ecrc
 
-# Windows specific
-Thumbs.db
-ehthumbs.db
-Desktop.ini
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
 
-# User-specific configuration files
+# ---- 凭据与本地配置（务必不要提交） ----
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+cpolar.yml
+~/.cpolar/
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+*.suo
 *.user
-*.workspace # General workspace files, can be from various tools
-*.suo       # Visual Studio Solution User Options
-*.sln.docstates # Visual Studio
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+ehthumbs.db
+
+# ---- 其他 ----
+*.log

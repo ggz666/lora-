@@ -1,0 +1,7 @@
+# 指挥中心服务端（server/）依赖
+# server.py / start_system.py 只用标准库，无需安装任何包；
+# 以下依赖仅在使用 MCP / 小智语音查询（mcp_sos.py + mcp_pipe.py）时需要。
+
+mcp>=1.2.0
+websockets>=12.0
+python-dotenv>=1.0.0

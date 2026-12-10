@@ -124,6 +124,8 @@ void lora_sx1268_init(void) {
     gpio_set_direction(LORA_DIO1_PIN, GPIO_MODE_INPUT);
     gpio_set_pull_mode(LORA_DIO1_PIN, GPIO_PULLDOWN_ONLY); // 开启下拉，防止悬空假触发
 
+
+
     spi_bus_config_t buscfg = {
         .miso_io_num = LORA_MISO_PIN,
         .mosi_io_num = LORA_MOSI_PIN,
@@ -157,7 +159,8 @@ void lora_sx1268_init(void) {
         ESP_LOGE(TAG, "FATAL ERROR: SPI 无法与 SX1268 芯片通信！");
         ESP_LOGE(TAG, "读取到的寄存器值为: %02X %02X (正常应为 14 24)", test_reg[0], test_reg[1]);
         ESP_LOGE(TAG, "请立即检查以下四根 SPI 杜邦线是否接反或松动：");
-        ESP_LOGE(TAG, "PB15/MOSI -> GPIO11, PB14/MISO -> GPIO13, PB13/CLK -> GPIO12, PB12/CS -> GPIO10");
+        ESP_LOGE(TAG, "MOSI -> GPIO11, MISO -> GPIO13, SCK -> GPIO12, CS -> GPIO10");
+        ESP_LOGE(TAG, "注意: 不要把 MOSI 和 MISO 互相接反，必须 MOSI 接 MOSI，MISO 接 MISO！");
         ESP_LOGE(TAG, "===============================================");
     } else {
         ESP_LOGI(TAG, "硬件自检通过！SPI 通信正常，SyncWord: %02X %02X", test_reg[0], test_reg[1]);
@@ -183,9 +186,8 @@ void lora_sx1268_init(void) {
     uint8_t tx_params[2] = {0x0E, 0x02};
     sx1268_write_cmd(0x8E, tx_params, 2);
     
-    // Set Modulation Params (SF9, BW125kHz(0x04), CR4/5, LDRO_OFF)
-    // 刚才写错了，0x0B不是合法的 SX1268 参数！0x04 才是真正的 125kHz！
-    uint8_t mod_params[4] = {0x09, 0x04, 0x01, 0x00};
+    // Set Modulation Params (SF12, BW125kHz(0x04), CR4/5, LDRO_ON)
+    uint8_t mod_params[4] = {0x0C, 0x04, 0x01, 0x01};
     sx1268_write_cmd(0x8B, mod_params, 4);
 
     // Set Packet Params (Preamble 8, Explicit Header 0, PayloadLen 255, CRC On, InvertIQ Off)
@@ -197,7 +199,7 @@ void lora_sx1268_init(void) {
     sx1268_write_reg(0x0740, sync_word, 2);
 
     // Configure DIO and IRQ
-    // 开启所有中断 (0x03FF)，以便我们在接收端能看到 Preamble / SyncWord 到底有没有通过！
+    // Configure DIO and IRQ
     uint8_t irq_params[8] = {
         0x03, 0xFF, // IrqMask (Unmask ALL)
         0x03, 0xFF, // DIO1Mask
@@ -251,6 +253,8 @@ void lora_sx1268_send(uint8_t *data, uint8_t len) {
     uint8_t clear_all[2] = {0x03, 0xFF};
     sx1268_write_cmd(0x02, clear_all, 2);
 
+
+
     // Set TX mode (Single TX)
     uint8_t tx_timeout[3] = {0x00, 0x00, 0x00};
     sx1268_write_cmd(0x83, tx_timeout, 3);
@@ -259,10 +263,11 @@ void lora_sx1268_send(uint8_t *data, uint8_t len) {
     while(1) {
         uint8_t irq[2];
         sx1268_read_cmd(0x12, irq, 2);
-        if (irq[1] & 0x01) { // 成功读到芯片内部的 TxDone 标志！
+        if (irq[1] & 0x01) {
+            // TxDone
             break;
         }
-        if (esp_timer_get_time() - start_time > 2000000) { // 2 seconds
+        if (esp_timer_get_time() - start_time > 4000000) { // 4 seconds for SF12
             ESP_LOGE(TAG, "TX TIMEOUT! Chip failed to transmit!");
             break;
         }
@@ -271,6 +276,8 @@ void lora_sx1268_send(uint8_t *data, uint8_t len) {
     
     int duration_ms = (int)((esp_timer_get_time() - start_time) / 1000);
     ESP_LOGI(TAG, "\xE2\x9C\x85 TX completed in %d ms", duration_ms);
+
+
 
     sx1268_write_cmd(0x02, clear_all, 2);
 }
@@ -292,10 +299,13 @@ void lora_sx1268_rx_mode(void) {
     };
     sx1268_write_cmd(0x8C, pkt_params, 6);
 
-    uint8_t clear_irq[2] = {0x03, 0xFF};
-    sx1268_write_cmd(0x02, clear_irq, 2);
+    uint8_t clear_all[2] = {0x03, 0xFF};
+    sx1268_write_cmd(0x02, clear_all, 2);
 
-    uint8_t rx_timeout[3] = {0xFF, 0xFF, 0xFF}; // Continuous RX
+
+
+    // Set RX mode (Continuous RX)
+    uint8_t rx_timeout[3] = {0xFF, 0xFF, 0xFF};
     sx1268_write_cmd(0x82, rx_timeout, 3);
 }
 
@@ -308,7 +318,10 @@ bool lora_sx1268_receive(uint8_t *out_data, uint8_t *out_len) {
         ESP_LOGE("SX1268", "\xE2\x9D\x8C Packet corrupted! HeaderErr or CrcErr! Dropping...");
         uint8_t clear_irq[2] = {0x03, 0xFF};
         sx1268_write_cmd(0x02, clear_irq, 2);
-    } else if(irq[1] & 0x02) { // 成功读到芯片内部的 RxDone 标志！
+        // [核心修复] 规避 SX1268 硬件 Bug：收到乱码包后强制重启接收机，防止永远死机
+        lora_sx1268_rx_mode();
+    } else if(irq[1] & 0x02) {
+        // RxDone
         uint8_t rx_info[2];
         sx1268_read_cmd(0x13, rx_info, 2); 
         *out_len = rx_info[0];
