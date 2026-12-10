@@ -38,14 +38,14 @@ static esp_err_t index_get_handler(httpd_req_t *req) {
 static esp_err_t api_data_get_handler(httpd_req_t *req) {
     char buf[512];
     snprintf(buf, sizeof(buf), 
-             "{\"lat\":%f,\"lat_dir\":\"%c\",\"lon\":%f,\"lon_dir\":\"%c\",\"alt\":%f,\"speed\":%.1f,\"course\":%.1f,\"hdop\":%.1f,\"satellites\":%d,\"date\":\"%s\",\"time\":\"%s\",\"msg\":\"%s\",\"tx_msg\":\"%s\",\"rx\":%d,\"tx\":%d,\"temp\":%.1f,\"hum\":%.1f}",
+             "{\"lat\":%f,\"lat_dir\":\"%c\",\"lon\":%f,\"lon_dir\":\"%c\",\"alt\":%f,\"speed\":%.1f,\"course\":%.1f,\"hdop\":%.1f,\"satellites\":%d,\"date\":\"%s\",\"time\":\"%s\",\"msg\":\"%s\",\"tx_msg\":\"%s\",\"rx\":%d,\"tx\":%d,\"temp\":%.1f,\"hum\":%.1f,\"ack\":%d}",
              global_data.lat, global_data.lat_dir, 
              global_data.lon, global_data.lon_dir, 
              global_data.altitude, global_data.speed, global_data.course, global_data.hdop, global_data.satellites,
              global_data.utc_date, global_data.utc_time,
              global_data.last_rx_msg, global_data.last_tx_msg,
              global_data.rx_count, global_data.tx_count,
-             global_data.temp, global_data.hum);
+             global_data.temp, global_data.hum, global_data.ack_count);
              
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");

@@ -1,4 +1,4 @@
-# ---- 构建产物 (ESP-IDF) ----
+# ---- 鏋勫缓浜х墿 (ESP-IDF) ----
 build/
 **/build/
 *.bin
@@ -10,13 +10,12 @@ build/
 flasher_args.json
 sdkconfig.old
 sdkconfig.old.*
-# sdkconfig 含本机串口/网络等环境差异，按 ESP-IDF 惯例不入库；
-# 需要固定配置的贡献者请提交 sdkconfig.defaults。
-sdkconfig
+# sdkconfig 鍚湰鏈轰覆鍙?缃戠粶绛夌幆澧冨樊寮傦紝鎸?ESP-IDF 鎯緥涓嶅叆搴擄紱
+# 闇€瑕佸浐瀹氶厤缃殑璐＄尞鑰呰鎻愪氦 sdkconfig.defaults銆?sdkconfig
 managed_components/
 dependencies.lock
 
-# ---- CMake / 编译中间文件 ----
+# ---- CMake / 缂栬瘧涓棿鏂囦欢 ----
 CMakeCache.txt
 CMakeFiles/
 cmake_install.cmake
@@ -35,7 +34,7 @@ env/
 .pytest_cache/
 .mypy_cache/
 
-# ---- 凭据与本地配置（务必不要提交） ----
+# ---- 鍑嵁涓庢湰鍦伴厤缃紙鍔″繀涓嶈鎻愪氦锛?----
 .env
 .env.*
 !.env.example
@@ -45,7 +44,7 @@ env/
 cpolar.yml
 ~/.cpolar/
 
-# ---- 编辑器 / 系统 ----
+# ---- 缂栬緫鍣?/ 绯荤粺 ----
 .vscode/
 .idea/
 *.suo
@@ -57,5 +56,8 @@ Thumbs.db
 desktop.ini
 ehthumbs.db
 
-# ---- 其他 ----
+# ---- 鍏朵粬 ----
 *.log
+
+# 服务端运行期落盘的帧日志（不要提交）
+server/data/

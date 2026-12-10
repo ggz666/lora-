@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -23,6 +25,9 @@ typedef struct {
     float temp;
     float hum;
     int is_sos;
+    // 协议 v2：本机帧序号，以及指挥端确认次数（收到 ACK 才 +1）
+    uint16_t tx_seq;
+    int ack_count;
 } tracker_data_t;
 
 // 获取全局数据的指针

@@ -31,6 +31,19 @@ typedef struct {
 #define MAX_RELAY_TASKS 5
 static sos_relay_task_t relay_queue[MAX_RELAY_TASKS];
 
+// ---- 协议 v2：序号与「已送达」确认 ----
+// 每帧带上自增 SEQ，基站转发到服务端后，服务端回 ACK,<ID>,<SEQ>；
+// 基站再通过 LoRa 广播这条 ACK。节点据此知道「有人收到了」。
+static uint16_t tx_seq = 0;
+static bool own_sos_acked = false;
+
+// ACK 去重表：同一 (ID,SEQ) 只往报警人方向转发一次，避免 ACK 风暴
+#define ACK_SEEN_MAX 8
+static char ack_seen_key[ACK_SEEN_MAX][48];
+static int64_t ack_seen_ts[ACK_SEEN_MAX];
+static int ack_seen_idx = 0;
+
+
 #define LED_PIN 38 // 默认使用 GPIO 38 (如果板子不同，请修改)
 
 // ---- 节点身份 ----
@@ -417,6 +430,74 @@ static void i2c_scanner(void) {
     }
 }
 
+static bool ack_is_new(const char *key) {
+    int64_t now = esp_timer_get_time() / 1000;
+    for (int i = 0; i < ACK_SEEN_MAX; i++) {
+        if (ack_seen_key[i][0] != '\0' && strcmp(ack_seen_key[i], key) == 0 &&
+            (now - ack_seen_ts[i]) < 300000) {
+            return false;
+        }
+    }
+    strncpy(ack_seen_key[ack_seen_idx], key, sizeof(ack_seen_key[0]) - 1);
+    ack_seen_key[ack_seen_idx][sizeof(ack_seen_key[0]) - 1] = '\0';
+    ack_seen_ts[ack_seen_idx] = now;
+    ack_seen_idx = (ack_seen_idx + 1) % ACK_SEEN_MAX;
+    return true;
+}
+
+// 确认已送达后，取消本地还排着的接力任务
+static void relay_queue_purge(const char *id_name) {
+    size_t n = strlen(id_name);
+    if (n == 0) return;
+    for (int i = 0; i < MAX_RELAY_TASKS; i++) {
+        if (relay_queue[i].relay_count > 0 &&
+            strncmp(relay_queue[i].msg, id_name, n) == 0 &&
+            relay_queue[i].msg[n] == ',') {
+            relay_queue[i].relay_count = 0;
+            ESP_LOGI(TAG, "ACK 已送达 %s，取消本地剩余的接力", id_name);
+        }
+    }
+}
+
+// 返回 true 表示这是一帧 ACK（已处理完），调用方应跳过普通数据帧解析
+static bool handle_ack_frame(const char *frame) {
+    if (strncmp(frame, "ACK,", 4) != 0) return false;
+
+    char ack_id[32] = {0};
+    int ack_seq = -1;
+    if (sscanf(frame, "ACK,%31[^,],%d", ack_id, &ack_seq) < 1 || ack_id[0] == '\0') {
+        return true;
+    }
+
+    // 无论这条 ACK 是给谁的，都说明「该报警已被指挥端收到」，本地不必再接力
+    relay_queue_purge(ack_id);
+
+    tracker_data_t *data = get_tracker_data();
+    if (strcmp(ack_id, NODE_ID) == 0) {
+        own_sos_acked = true;
+        data->ack_count++;
+        ESP_LOGI(TAG, "本机 SOS 已被指挥端确认 (seq=%d)，降低重发频率", ack_seq);
+        return true;
+    }
+
+    // 别人的 ACK：去重后向报警人方向再转发一次，让多跳之外的报警人也能收到
+    char key[48];
+    snprintf(key, sizeof(key), "%s:%d", ack_id, ack_seq);
+    if (ack_is_new(key)) {
+        for (int i = 0; i < MAX_RELAY_TASKS; i++) {
+            if (relay_queue[i].relay_count == 0) {
+                strncpy(relay_queue[i].msg, frame, 127);
+                relay_queue[i].msg[127] = '\0';
+                relay_queue[i].relay_count = 1;   // ACK 只转发一次
+                relay_queue[i].next_relay_time = (esp_timer_get_time() / 1000) + 1500;
+                ESP_LOGI(TAG, "转发 ACK -> %s (seq=%d)", ack_id, ack_seq);
+                break;
+            }
+        }
+    }
+    return true;
+}
+
 static void lora_rx_task(void *arg) {
     uint8_t rx_buf[256];
     uint8_t rx_len;
@@ -431,9 +512,14 @@ static void lora_rx_task(void *arg) {
             
             tracker_data_t *data = get_tracker_data();
             strncpy(data->last_rx_msg, (char*)rx_buf, sizeof(data->last_rx_msg) - 1);
+            data->last_rx_msg[sizeof(data->last_rx_msg) - 1] = '\0';
             data->rx_count++;
-            
-            // 灵活解析逻辑 (极简 CSV: ID,LAT,LON,ALT,SPD,TIME,SOS)
+
+            // 协议 v2：ACK 帧单独处理，不走数据帧解析
+            bool is_ack = handle_ack_frame((char*)rx_buf);
+
+            if (!is_ack) {
+            // 灵活解析逻辑 (CSV: ID,LAT,LON,ALT,SPD,TIME,SOS[,TEMP,HUM,SEQ])
             char id_name[32] = {0};
             int is_sos = 0;
             
@@ -484,6 +570,7 @@ static void lora_rx_task(void *arg) {
                     }
                 }
             }
+            } // end if (!is_ack)
 
             // 收到消息闪烁 LED
             gpio_set_level(LED_PIN, 1);
@@ -532,7 +619,9 @@ static void tx_task(void *arg) {
         }
 
         // 2. 处理常规自身数据广播
-        int delay_ms = data->is_sos ? 5000 : 10000;
+        // 已收到指挥端 ACK 的话，把 SOS 重发周期从 5 s 放宽到 30 s，
+        // 既保留「仍在危险中」的持续刷新，又不再抢占空口。
+        int delay_ms = data->is_sos ? (own_sos_acked ? 30000 : 5000) : 10000;
         if (data->lat != 0 && data->lon != 0 && (now_ms - last_normal_tx >= delay_ms)) {
             char loc_time[12] = {0};
             if (strlen(data->utc_time) >= 6) {
@@ -541,16 +630,25 @@ static void tx_task(void *arg) {
                 snprintf(loc_time, sizeof(loc_time), "%02d%c%c%c%c", hh, data->utc_time[2], data->utc_time[3], data->utc_time[4], data->utc_time[5]);
             }
 
+            // 协议 v2 CSV: ID,LAT,LON,ALT,SPD,TIME,SOS,TEMP,HUM,SEQ
+            // 末尾三项是新增的：温湿度用于远端判活，SEQ 用于去重与 ACK 匹配
             char msg[128];
-            // 极限压缩 CSV 格式: ID,LAT,LON,ALT,SPD,TIME,SOS
-            snprintf(msg, sizeof(msg), "%s,%.5f,%.5f,%.1f,%.1f,%s,%d",
-                     NODE_ID, data->lat, data->lon, data->altitude, data->speed, loc_time, data->is_sos);
+            snprintf(msg, sizeof(msg), "%s,%.5f,%.5f,%.1f,%.1f,%s,%d,%.1f,%.0f,%u",
+                     NODE_ID, data->lat, data->lon, data->altitude, data->speed, loc_time,
+                     data->is_sos, data->temp, data->hum, (unsigned)(tx_seq++ % 10000));
+            data->tx_seq = (uint16_t)(tx_seq % 10000);
             strncpy(data->last_tx_msg, msg, sizeof(data->last_tx_msg) - 1);
+            data->last_tx_msg[sizeof(data->last_tx_msg) - 1] = '\0';
             lora_sx1268_send((uint8_t*)msg, strlen(msg));
             lora_sx1268_rx_mode();
             data->tx_count++;
             ESP_LOGI(TAG, "Transmitted: %s", msg);
             last_normal_tx = now_ms;
+        }
+
+        // 脱离危险后清除「已确认」标记，下次出事重新走完整重发节奏
+        if (data->is_sos == 0 && own_sos_acked) {
+            own_sos_acked = false;
         }
         
         vTaskDelay(500 / portTICK_PERIOD_MS);

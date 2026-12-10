@@ -3,6 +3,8 @@
 #include <math.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "driver/uart.h"
 #include "driver/i2c.h"
 #include "esp_log.h"
@@ -167,10 +169,12 @@ static void parse_nmea_sentence(char *line) {
         char lon_str[20] = {0};
         char lon_dir = '-';
         char alt_str[20] = {0};
+        char time_str[20] = {0};
         
         // strsep correctly handles empty fields like ",," in NMEA strings
         while ((token = strsep(&rest, ",")) != NULL) {
-            if (field == 2) strncpy(lat_str, token, sizeof(lat_str)-1);
+            if (field == 1) strncpy(time_str, token, sizeof(time_str)-1);
+            else if (field == 2) strncpy(lat_str, token, sizeof(lat_str)-1);
             else if (field == 3 && strlen(token) > 0) lat_dir = token[0];
             else if (field == 4) strncpy(lon_str, token, sizeof(lon_str)-1);
             else if (field == 5 && strlen(token) > 0) lon_dir = token[0];
@@ -217,6 +221,10 @@ static void parse_nmea_sentence(char *line) {
             
             data->lat_dir = lat_dir;
             data->lon_dir = lon_dir;
+            if (strlen(time_str) > 0) {
+                strncpy(data->utc_time, time_str, sizeof(data->utc_time) - 1);
+                data->utc_time[sizeof(data->utc_time) - 1] = '\0';
+            }
         }
     }
 }
@@ -355,6 +363,49 @@ static void i2c_scanner(void) {
 
 #endif
 
+// ============================================================
+// 4G DTU 链路层（协议 v2）
+// 解决四个老问题：
+//   1. 发送阻塞 LoRa 接收   -> 独立发送任务 + FreeRTOS 队列，接收侧永不阻塞
+//   2. 断链静默丢帧         -> 带 SEQ 的帧进待确认表，3 s 未 ACK 重传，最多 3 次
+//   3. 不知道链路是否活着    -> 30 s 一次 PING，收到 PONG 才算「串口通 + DTU 在线 + TCP 通」
+//   4. 中继风暴             -> 收到 ACK 后通过 LoRa 广播，节点据此停止接力
+// ============================================================
+
+#define DTU_Q_DEPTH          16
+#define DTU_PENDING_MAX      8
+#define DTU_RETRY_MS         3000
+#define DTU_MAX_TRIES        3
+#define DTU_HEARTBEAT_MS     30000
+#define DTU_LINK_TIMEOUT_MS  90000
+
+typedef struct {
+    char payload[160];   // 已带 \r\n 的完整一行
+    char id[16];
+    int  seq;            // -1 表示不需要确认（例如基站自身位置帧）
+    bool need_ack;
+} dtu_item_t;
+
+typedef struct {
+    bool    used;
+    char    id[16];
+    int     seq;
+    char    payload[160];
+    uint8_t tries;
+    int64_t next_try_ms;
+} dtu_pending_t;
+
+static QueueHandle_t     dtu_tx_q = NULL;
+static QueueHandle_t     air_tx_q = NULL;
+static SemaphoreHandle_t air_mutex = NULL;
+static dtu_pending_t     dtu_pending[DTU_PENDING_MAX];
+static int64_t           dtu_last_pong_ms = 0;
+static uint16_t          base_seq = 0;
+
+static int64_t now_ms(void) {
+    return esp_timer_get_time() / 1000;
+}
+
 static void dtu_uart_init(void) {
     uart_config_t uart_config = {
         .baud_rate = DTU_BAUD_RATE,
@@ -364,47 +415,230 @@ static void dtu_uart_init(void) {
         .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
         .source_clk = UART_SCLK_DEFAULT,
     };
-    uart_driver_install(DTU_UART_NUM, BUF_SIZE * 2, 0, 0, NULL, 0);
+    // 第三个参数是 TX 缓冲：原来是 0（无缓冲，写操作会阻塞），
+    // SOS 集中中继时会卡死 LoRa 接收循环，这里给到 2 KB。
+    uart_driver_install(DTU_UART_NUM, BUF_SIZE * 2, BUF_SIZE * 2, 0, NULL, 0);
     uart_param_config(DTU_UART_NUM, &uart_config);
     uart_set_pin(DTU_UART_NUM, DTU_TX_PIN, DTU_RX_PIN, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
-    ESP_LOGI(TAG, "4G DTU UART Initialized on TX:%d RX:%d", DTU_TX_PIN, DTU_RX_PIN);
+    ESP_LOGI(TAG, "4G DTU UART 初始化完成 (TX:%d RX:%d, %d bps, TX 缓冲 2KB)",
+             DTU_TX_PIN, DTU_RX_PIN, DTU_BAUD_RATE);
 }
 
+// ---------------- 待确认表 ----------------
+static void pending_add(const dtu_item_t *item) {
+    if (!item->need_ack) return;
+    tracker_data_t *data = get_tracker_data();
+    for (int i = 0; i < DTU_PENDING_MAX; i++) {
+        if (!dtu_pending[i].used) {
+            dtu_pending[i].used = true;
+            strncpy(dtu_pending[i].id, item->id, sizeof(dtu_pending[i].id) - 1);
+            dtu_pending[i].id[sizeof(dtu_pending[i].id) - 1] = '\0';
+            dtu_pending[i].seq = item->seq;
+            strncpy(dtu_pending[i].payload, item->payload, sizeof(dtu_pending[i].payload) - 1);
+            dtu_pending[i].payload[sizeof(dtu_pending[i].payload) - 1] = '\0';
+            dtu_pending[i].tries = 1;
+            dtu_pending[i].next_try_ms = now_ms() + DTU_RETRY_MS;
+            return;
+        }
+    }
+    // 表满：说明链路已经严重拥塞，丢弃最老的一条
+    data->dtu_drops++;
+    ESP_LOGW(TAG, "待确认表已满，丢弃一帧（累计丢弃 %d）", data->dtu_drops);
+}
+
+static int pending_ack(const char *id, int seq) {
+    tracker_data_t *data = get_tracker_data();
+    int hit = 0;
+    for (int i = 0; i < DTU_PENDING_MAX; i++) {
+        if (!dtu_pending[i].used) continue;
+        if (dtu_pending[i].seq != seq) continue;
+        if (strcmp(dtu_pending[i].id, id) != 0) continue;
+        dtu_pending[i].used = false;
+        data->ack_count++;
+        hit++;
+    }
+    return hit;
+}
+
+static void pending_retry(void) {
+    tracker_data_t *data = get_tracker_data();
+    int64_t t = now_ms();
+    for (int i = 0; i < DTU_PENDING_MAX; i++) {
+        if (!dtu_pending[i].used) continue;
+        if (t < dtu_pending[i].next_try_ms) continue;
+        if (dtu_pending[i].tries < DTU_MAX_TRIES) {
+            uart_write_bytes(DTU_UART_NUM, dtu_pending[i].payload, strlen(dtu_pending[i].payload));
+            dtu_pending[i].tries++;
+            dtu_pending[i].next_try_ms = t + DTU_RETRY_MS;
+            data->dtu_retries++;
+            ESP_LOGW(TAG, "重传 %s seq=%d（第 %d 次）",
+                     dtu_pending[i].id, dtu_pending[i].seq, dtu_pending[i].tries);
+        } else {
+            dtu_pending[i].used = false;
+            data->dtu_drops++;
+            ESP_LOGE(TAG, "放弃 %s seq=%d：重传 %d 次仍无 ACK（累计丢弃 %d）",
+                     dtu_pending[i].id, dtu_pending[i].seq, DTU_MAX_TRIES, data->dtu_drops);
+        }
+    }
+}
+
+// ---------------- 入队（永不阻塞调用者）----------------
+static void dtu_enqueue_frame(const char *frame) {
+    dtu_item_t item;
+    memset(&item, 0, sizeof(item));
+    item.seq = -1;
+
+    // 从 CSV 里取 ID（第 1 字段）与 SEQ（第 10 字段，v2 才有）
+    char tmp[160];
+    strncpy(tmp, frame, sizeof(tmp) - 1);
+    tmp[sizeof(tmp) - 1] = '\0';
+    char *rest = tmp;
+    char *tok;
+    int field = 0;
+    while ((tok = strsep(&rest, ",")) != NULL) {
+        if (field == 0) {
+            strncpy(item.id, tok, sizeof(item.id) - 1);
+        } else if (field == 9) {
+            item.seq = atoi(tok);
+        }
+        field++;
+    }
+
+    strncpy(item.payload, frame, sizeof(item.payload) - 3);
+    strcat(item.payload, "\r\n");
+    item.need_ack = (item.seq >= 0 && item.id[0] != '\0');
+
+    if (xQueueSend(dtu_tx_q, &item, pdMS_TO_TICKS(50)) != pdTRUE) {
+        get_tracker_data()->dtu_drops++;
+        ESP_LOGW(TAG, "DTU 发送队列已满，丢弃一帧");
+    }
+}
+
+static void dtu_send_heartbeat(void) {
+    const char *ping = "PING\r\n";
+    uart_write_bytes(DTU_UART_NUM, ping, strlen(ping));
+}
+
+// ---------------- 发送任务 ----------------
+static void dtu_tx_task(void *arg) {
+    dtu_item_t item;
+    int64_t last_hb = 0;
+
+    while (1) {
+        pending_retry();
+
+        if (now_ms() - last_hb >= DTU_HEARTBEAT_MS) {
+            dtu_send_heartbeat();
+            last_hb = now_ms();
+        }
+
+        if (xQueueReceive(dtu_tx_q, &item, pdMS_TO_TICKS(100)) == pdTRUE) {
+            uart_write_bytes(DTU_UART_NUM, item.payload, strlen(item.payload));
+            pending_add(&item);
+            ESP_LOGI(TAG, "-> DTU: %s", item.payload);
+        }
+
+        // 超过 90 s 没收到 PONG 就认为链路不健康（网页上能看到）
+        tracker_data_t *data = get_tracker_data();
+        data->dtu_ok = (dtu_last_pong_ms > 0 && (now_ms() - dtu_last_pong_ms) < DTU_LINK_TIMEOUT_MS) ? 1 : 0;
+    }
+}
+
+// ---------------- 接收任务（解析 PONG / ACK）----------------
+static void dtu_rx_task(void *arg) {
+    uint8_t byte;
+    char line[128];
+    int n = 0;
+
+    while (1) {
+        int len = uart_read_bytes(DTU_UART_NUM, &byte, 1, pdMS_TO_TICKS(100));
+        if (len != 1) continue;
+
+        if (byte == '\n') {
+            line[n] = '\0';
+            if (n > 0) {
+                if (strcmp(line, "PONG") == 0) {
+                    dtu_last_pong_ms = now_ms();
+                    get_tracker_data()->dtu_ok = 1;
+                } else if (strncmp(line, "ACK,", 4) == 0) {
+                    char ack_id[16] = {0};
+                    int ack_seq = -1;
+                    if (sscanf(line, "ACK,%15[^,],%d", ack_id, &ack_seq) >= 1) {
+                        int hit = pending_ack(ack_id, ack_seq);
+                        ESP_LOGI(TAG, "收到 ACK %s seq=%d（匹配待确认 %d 条）", ack_id, ack_seq, hit);
+                        // 通过 LoRa 广播出去，让节点停止接力、报警人知道已送达
+                        char air_msg[48];
+                        snprintf(air_msg, sizeof(air_msg), "ACK,%s,%d", ack_id, ack_seq);
+                        if (xQueueSend(air_tx_q, air_msg, pdMS_TO_TICKS(20)) != pdTRUE) {
+                            ESP_LOGW(TAG, "LoRa ACK 队列已满，跳过本次广播");
+                        }
+                    }
+                }
+                // 其他内容（DTU 的提示信息等）一律忽略
+            }
+            n = 0;
+        } else if (byte != '\r' && n < (int)sizeof(line) - 1) {
+            line[n++] = (char)byte;
+        }
+    }
+}
+
+// ---------------- LoRa 空中发送任务（ACK 回传）----------------
+static void air_tx_task(void *arg) {
+    char msg[48];
+    while (1) {
+        if (xQueueReceive(air_tx_q, msg, portMAX_DELAY) == pdTRUE) {
+            if (xSemaphoreTake(air_mutex, pdMS_TO_TICKS(2000)) == pdTRUE) {
+                lora_sx1268_send((uint8_t*)msg, (uint8_t)strlen(msg));
+                lora_sx1268_rx_mode();
+                xSemaphoreGive(air_mutex);
+                ESP_LOGI(TAG, "LoRa 广播 ACK: %s", msg);
+            }
+        }
+    }
+}
+
+// ---------------- LoRa 接收任务 ----------------
 static void lora_rx_task(void *arg) {
     uint8_t rx_buf[256];
     uint8_t rx_len;
-    
-    // 初始进入接收模式
-    lora_sx1268_rx_mode();
-    
-    while(1) {
-        if(lora_sx1268_receive(rx_buf, &rx_len)) {
+
+    if (xSemaphoreTake(air_mutex, portMAX_DELAY) == pdTRUE) {
+        lora_sx1268_rx_mode();
+        xSemaphoreGive(air_mutex);
+    }
+
+    while (1) {
+        bool got = false;
+        if (xSemaphoreTake(air_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+            got = lora_sx1268_receive(rx_buf, &rx_len);
+            if (got) {
+                lora_sx1268_rx_mode();   // 立刻回到接收态，别占着空口
+            }
+            xSemaphoreGive(air_mutex);
+        }
+
+        if (got) {
             rx_buf[rx_len] = '\0';
             ESP_LOGI(TAG, "LoRa Received: %s", (char*)rx_buf);
-            
+
             tracker_data_t *data = get_tracker_data();
             strncpy(data->last_rx_msg, (char*)rx_buf, sizeof(data->last_rx_msg) - 1);
+            data->last_rx_msg[sizeof(data->last_rx_msg) - 1] = '\0';
             data->rx_count++;
-            
-            // Forward to 4G DTU
-            char send_buf[300];
-            snprintf(send_buf, sizeof(send_buf), "%s\r\n", (char*)rx_buf);
-            uart_write_bytes(DTU_UART_NUM, send_buf, strlen(send_buf));
-            ESP_LOGI(TAG, "Forwarded to 4G DTU");
-            
-            // 收到消息闪烁 LED
+
+            // 交给发送任务，绝不在接收任务里阻塞写串口
+            dtu_enqueue_frame((char*)rx_buf);
+
             gpio_set_level(LED_PIN, 1);
-            vTaskDelay(200 / portTICK_PERIOD_MS);
+            vTaskDelay(80 / portTICK_PERIOD_MS);
             gpio_set_level(LED_PIN, 0);
-            
-            // 重新进入连续接收模式
-            lora_sx1268_rx_mode();
         }
-        
+
         static int rssi_timer = 0;
         int rssi_dbm = lora_sx1268_get_rssi();
-        if (rssi_dbm > -70) { // 只有极其强烈的信号才打印
-            if (rssi_timer++ % 100 == 0) { // 每秒最多打印一次
+        if (rssi_dbm > -70) {           // 只有极其强烈的信号才打印
+            if (rssi_timer++ % 100 == 0) {
                 ESP_LOGI(TAG, "\xE2\x9A\xA1 RF PHYSICAL SIGNAL DETECTED! RSSI: %d dBm", rssi_dbm);
             }
         }
@@ -412,47 +646,70 @@ static void lora_rx_task(void *arg) {
     }
 }
 
+// ---------------- 基站自身位置上报 ----------------
 static void tx_task(void *arg) {
     while (1) {
         tracker_data_t *data = get_tracker_data();
         if (data->lat != 0 && data->lon != 0) {
+            char loc_time[12] = {0};
+            if (strlen(data->utc_time) >= 6) {
+                int hh = (data->utc_time[0] - '0') * 10 + (data->utc_time[1] - '0');
+                hh = (hh + 8) % 24;  // 北京时间
+                snprintf(loc_time, sizeof(loc_time), "%02d%c%c%c%c", hh,
+                         data->utc_time[2], data->utc_time[3], data->utc_time[4], data->utc_time[5]);
+            } else {
+                strncpy(loc_time, "000000", sizeof(loc_time) - 1);
+            }
+
+            // v2 格式：ID,lat,lon,alt,spd,time,sos,temp,hum,seq
+            // 基站不测温度，温度/湿度字段留空（服务端会解析成 null）
             char msg[128];
-            // CSV: ID,LAT,LON,ALT,SPD,TIME,SOS
-            snprintf(msg, sizeof(msg), "%s,%.5f,%.5f,%.1f,0.0,000000,0\r\n", BASE_STATION_ID, 
-                     data->lat, data->lon, data->altitude);
-            
-            // 基站不需要用 LoRa 广播自己的位置，直接发给 4G DTU 传到网页即可
-            uart_write_bytes(DTU_UART_NUM, msg, strlen(msg));
-            data->tx_count++;
-            ESP_LOGI(TAG, "Base Station GPS Sent: %s", msg);
+            snprintf(msg, sizeof(msg), "%s,%.5f,%.5f,%.1f,0.0,%s,0,,,%u",
+                     BASE_STATION_ID, data->lat, data->lon, data->altitude,
+                     loc_time, (unsigned)(base_seq++ % 10000));
+
+            strncpy(data->last_tx_msg, msg, sizeof(data->last_tx_msg) - 1);
+            data->last_tx_msg[sizeof(data->last_tx_msg) - 1] = '\0';
+            dtu_enqueue_frame(msg);
+            ESP_LOGI(TAG, "基站位置入队: %s", msg);
         }
-        
-        vTaskDelay(10000 / portTICK_PERIOD_MS); // 每 10 秒更新一次基站位置
+
+        vTaskDelay(10000 / portTICK_PERIOD_MS);  // 每 10 秒更新一次基站位置
     }
 }
 
 void app_main(void) {
-    ESP_LOGI(TAG, "Starting LoRa Base Station...");
+    ESP_LOGI(TAG, "Starting LoRa Base Station (protocol v2)...");
 
     gpio_reset_pin(LED_PIN);
     gpio_set_direction(LED_PIN, GPIO_MODE_OUTPUT);
 
+    air_mutex = xSemaphoreCreateMutex();
+    dtu_tx_q = xQueueCreate(DTU_Q_DEPTH, sizeof(dtu_item_t));
+    air_tx_q = xQueueCreate(8, 48);
+    if (air_mutex == NULL || dtu_tx_q == NULL || air_tx_q == NULL) {
+        ESP_LOGE(TAG, "队列/互斥量创建失败，系统无法启动");
+        return;
+    }
+
     wifi_web_server_init();
     lora_sx1268_init();
-    dtu_uart_init(); // 初始化 4G DTU 串口
+    dtu_uart_init();
 
-    // 因为目前只连接了 LoRa，暂时注释掉其他传感器的初始化和任务
+    // 基站目前只跑 LoRa + GPS + 4G；
+    // 需要本地跌倒检测时把下面两行与 accel_logic_task 的 #if 0 一起打开。
     // i2c_master_init();
     // i2c_scanner();
     // lis2dw12_init();
-    
-    // 初始化基站自身的 GPS
+
     gps_uart_init();
 
-    xTaskCreate(gps_task, "gps_task", 4096, NULL, 5, NULL);
-    // xTaskCreate(accel_logic_task, "accel_logic_task", 4096, NULL, 5, NULL);
-    
-    xTaskCreate(lora_rx_task, "lora_rx_task", 4096, NULL, 5, NULL);
-    xTaskCreate(tx_task, "tx_task", 4096, NULL, 5, NULL);
-}
+    xTaskCreate(gps_task,      "gps_task",      4096, NULL, 5, NULL);
+    xTaskCreate(lora_rx_task,  "lora_rx_task",  4096, NULL, 6, NULL);
+    xTaskCreate(air_tx_task,   "air_tx_task",   3072, NULL, 6, NULL);
+    xTaskCreate(dtu_tx_task,   "dtu_tx_task",   4096, NULL, 5, NULL);
+    xTaskCreate(dtu_rx_task,   "dtu_rx_task",   3072, NULL, 5, NULL);
+    xTaskCreate(tx_task,       "tx_task",       4096, NULL, 4, NULL);
 
+    ESP_LOGI(TAG, "基站已启动：LoRa 汇聚 + 4G 回传 + ACK 回传 + 心跳");
+}
